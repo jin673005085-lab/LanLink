@@ -85,7 +85,7 @@ Windows amd64，Go 1.27.3，物理 `WLAN`。同时启用 `LANLINK_MULTICAST_INTE
 
 ## 阶段 6／7 验收 · 2026-11-20
 
-- Windows 发布版为 0.7.0。GUI 与 CLI 默认连接 `https://lanlink.example.com`。正式 Worker 已部署到该域名。本机直连 HTTPS 被重置，借助本机现有代理可访问 `/health` 和 `/whoami`，创建房间、接通信令 WebSocket 和获取短期 TURN 凭证。
+- Windows 发布版为 0.7.0。GUI 与 CLI 默认连接编译时注入的自建信令域名（仓库内以 `https://lanlink.example.com` 占位）。正式 Worker 已部署在该自定义域名上。本机直连 HTTPS 被重置，借助本机现有代理可访问 `/health` 和 `/whoami`，创建房间、接通信令 WebSocket 和获取短期 TURN 凭证。
 - 同一台 Windows 上启动两个发布版 CLI，均选择 `relay ↔ relay`。通过正式 Cloudflare TURN 验证 TCP 双向半关闭与完整回显。4 KiB、16 KiB、128 KiB 分别用时约 1.1、4.6、24.2 秒。假游戏服务在收到 EOF 后一次性回显，耗时包含握手、发送、半关闭和返回。游戏数据的延迟和吞吐请在两台实际联机电脑上再测。
 - 公网交互式 TCP 复测在同一连接上连续完成 5 次 256 字节请求和回显，单次 0.38–1.24 秒。首次建链遇到信令心跳超时和 ICE 建连失败，重试后通过。
 - `go test -race ./... -count=1 -timeout=5m`、`go vet ./...`、`go mod tidy -diff`、SCTP 补丁回归、Worker 测试与 dry-run、Playwright 测试通过。覆盖 100 MiB TCP 完整性、连续 50 条连接、三人全连接、本地 TURN、GUI 六态、主题与尺寸、诊断及导出。
