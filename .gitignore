@@ -1,0 +1,22 @@
+# 构建产物
+/dist/
+*.exe
+/app/gui/frontend/dist/*
+!/app/gui/frontend/dist/.gitkeep
+/app/gui/frontend/node_modules/
+/app/gui/frontend/wailsjs/
+/app/gui/lanlink_release_windows_amd64.syso
+/app/cli/lanlink_release_windows_amd64.syso
+
+# 本地运行与验收日志
+*.log
+/output/
+/output/playwright/
+/output/soak*.jsonl
+
+# 本地环境与工具状态
+.env
+/.claude/settings.local.json
+/.wrangler/
+/worker/.wrangler/
+node_modules/
