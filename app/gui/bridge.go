@@ -45,6 +45,9 @@ func (b *Bridge) startup(ctx context.Context) {
 		if err := b.restoreProxyPort(); err != nil {
 			log.Print(err)
 		}
+		if err := b.restoreNetwork(); err != nil {
+			log.Print(err)
+		}
 		if err := b.restoreVLANNoiseFilter(); err != nil {
 			log.Print(err)
 		}
@@ -94,7 +97,12 @@ func (b *Bridge) SetPolicy(policy string) error {
 	if err := b.requireReal(); err != nil {
 		return err
 	}
-	return b.hub.SetPolicy(policy)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.hub.SetPolicy(policy); err != nil {
+		return err
+	}
+	return b.saveNetwork()
 }
 func (b *Bridge) AddTunnel(input string) error {
 	if err := b.requireReal(); err != nil {
@@ -134,6 +142,9 @@ func (b *Bridge) Action(name, input string) error {
 	case "settings":
 		var v struct {
 			SignalDomain    *string   `json:"signalDomain"`
+			IPv4Only        *bool     `json:"ipv4Only"`
+			ICEPort         *int      `json:"icePort"`
+			TCPPublicIPv4   *string   `json:"tcpPublicIpv4"`
 			ProxyPort       *int      `json:"proxyPort"`
 			STUN            *[]string `json:"stun"`
 			Strategy        *string   `json:"strategy"`
@@ -162,7 +173,18 @@ func (b *Bridge) Action(name, input string) error {
 		if v.VLANNoiseFilter != nil {
 			filter = *v.VLANNoiseFilter
 		}
-		if err := b.hub.SetSettings(statehub.Settings{SignalDomain: *v.SignalDomain, ProxyPort: port, STUN: *v.STUN, Strategy: *v.Strategy, TURN: *v.TURN, VLAN: vlanEnabled, VLANNoiseFilter: filter}); err != nil {
+		only4, icePort := current.IPv4Only, current.ICEPort
+		if v.IPv4Only != nil {
+			only4 = *v.IPv4Only
+		}
+		if v.ICEPort != nil {
+			icePort = *v.ICEPort
+		}
+		tcpPublic := current.TCPPublicIPv4
+		if v.TCPPublicIPv4 != nil {
+			tcpPublic = *v.TCPPublicIPv4
+		}
+		if err := b.hub.SetSettings(statehub.Settings{TCPPublicIPv4: tcpPublic, IPv4Only: only4, ICEPort: icePort, SignalDomain: *v.SignalDomain, ProxyPort: port, STUN: *v.STUN, Strategy: *v.Strategy, TURN: *v.TURN, VLAN: vlanEnabled, VLANNoiseFilter: filter}); err != nil {
 			return err
 		}
 		if v.ProxyPort != nil && b.proxyFile != "" {
@@ -171,9 +193,11 @@ func (b *Bridge) Action(name, input string) error {
 			}
 		}
 		if v.VLANNoiseFilter != nil {
-			return b.saveVLANNoiseFilter(filter)
+			if err := b.saveVLANNoiseFilter(filter); err != nil {
+				return err
+			}
 		}
-		return nil
+		return b.saveNetwork()
 	case "vlanNoiseFilter", "discovery":
 		var v struct {
 			Enabled *bool `json:"enabled"`
@@ -227,7 +251,7 @@ func (b *Bridge) ExportFile(name, content string) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(transport.RedactPublicIPs(content)), 0600); err != nil {
 		return fmt.Errorf("无法保存记录：%w", err)
 	}
 	return nil

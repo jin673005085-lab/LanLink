@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -84,4 +85,45 @@ func (b *Bridge) saveVLANNoiseFilter(enabled bool) error {
 		return fmt.Errorf("降噪设置已生效，但无法保存供下次启动使用：%w", err)
 	}
 	return nil
+}
+
+// Store user choices only; STUN defaults and room credentials are never restored from disk.
+type networkPreference struct {
+	SignalDomain  string `json:"signalDomain"`
+	Strategy      string `json:"strategy"`
+	VLAN          bool   `json:"vlan"`
+	IPv4Only      bool   `json:"ipv4Only"`
+	ICEPort       int    `json:"icePort"`
+	TCPPublicIPv4 string `json:"tcpPublicIpv4,omitempty"`
+}
+
+func (b *Bridge) saveNetwork() error {
+	if b.proxyFile == "" {
+		return nil
+	}
+	s := b.hub.Settings()
+	data, err := json.Marshal(networkPreference{s.SignalDomain, s.Strategy, s.VLAN, s.IPv4Only, s.ICEPort, s.TCPPublicIPv4})
+	if err != nil {
+		return err
+	}
+	return writePreference(filepath.Join(filepath.Dir(b.proxyFile), "network.json"), string(data))
+}
+func (b *Bridge) restoreNetwork() error {
+	if b.proxyFile == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(b.proxyFile), "network.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var v networkPreference
+	if err = json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	s := b.hub.Settings()
+	s.SignalDomain, s.Strategy, s.VLAN, s.IPv4Only, s.ICEPort, s.TCPPublicIPv4 = v.SignalDomain, v.Strategy, v.VLAN, v.IPv4Only, v.ICEPort, v.TCPPublicIPv4
+	return b.hub.SetSettings(s)
 }

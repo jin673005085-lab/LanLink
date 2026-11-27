@@ -78,7 +78,7 @@ type StateHub struct {
 
 func New(address string) *StateHub {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &StateHub{ctx: ctx, cancel: cancel, settings: Settings{SignalDomain: address, STUN: transport.DefaultSTUNServers(), Strategy: "auto", TURN: true, VLANNoiseFilter: true}, discovery: true}
+	return &StateHub{ctx: ctx, cancel: cancel, settings: Settings{SignalDomain: address, ICEPort: transport.DefaultICEPort, STUN: transport.DefaultSTUNServers(), Strategy: "auto", TURN: true, VLANNoiseFilter: true}, discovery: true}
 }
 
 func (h *StateHub) Close() {
@@ -115,12 +115,22 @@ func (h *StateHub) SetSettings(settings Settings) error {
 	if err != nil {
 		return err
 	}
+	if settings.ICEPort < 0 || settings.ICEPort > 65535 {
+		return fmt.Errorf("ICE 端口必须为 1–65535")
+	}
+	if settings.ICEPort == 0 {
+		settings.ICEPort = transport.DefaultICEPort
+	}
+	settings.TCPPublicIPv4 = strings.TrimSpace(settings.TCPPublicIPv4)
+	if err := transport.ValidateTCPPublicIPv4(settings.TCPPublicIPv4); err != nil {
+		return err
+	}
 	client, err := transport.NewSignalClient(settings.ProxyPort)
 	if err != nil {
 		return err
 	}
 	if len(settings.STUN) != 0 && !slices.Equal(settings.STUN, transport.DefaultSTUNServers()) || !settings.TURN || !validPolicy(settings.Strategy) {
-		return fmt.Errorf("连接策略必须为自动、仅直连或仅中继，STUN 与 TURN 由核心及信令服务配置")
+		return fmt.Errorf("连接策略必须为自动、仅直连、纯 TCP 直连或仅中继，STUN 与 TURN 由核心及信令服务配置")
 	}
 	h.mu.Lock()
 	if h.session != nil {
@@ -131,7 +141,7 @@ func (h *StateHub) SetSettings(settings Settings) error {
 	if settings.ProxyPort != h.settings.ProxyPort {
 		h.signalClient = client
 	}
-	h.settings = Settings{SignalDomain: address, ProxyPort: settings.ProxyPort, STUN: transport.DefaultSTUNServers(), Strategy: settings.Strategy, TURN: true, VLAN: settings.VLAN, VLANNoiseFilter: settings.VLANNoiseFilter}
+	h.settings = Settings{SignalDomain: address, ProxyPort: settings.ProxyPort, IPv4Only: settings.IPv4Only, ICEPort: settings.ICEPort, TCPPublicIPv4: settings.TCPPublicIPv4, STUN: transport.DefaultSTUNServers(), Strategy: settings.Strategy, TURN: true, VLAN: settings.VLAN, VLANNoiseFilter: settings.VLANNoiseFilter}
 	if changed {
 		h.identity, h.services, h.suggestions, h.probedAt = Identity{}, Services{}, nil, time.Time{}
 	}
@@ -153,12 +163,12 @@ func (h *StateHub) SetVLANNoiseFilter(enabled bool) {
 }
 
 func validPolicy(policy string) bool {
-	return policy == "auto" || policy == "direct" || policy == "relay"
+	return policy == "auto" || policy == "direct" || policy == "tcp" || policy == "relay"
 }
 
 func (h *StateHub) SetPolicy(policy string) error {
 	if !validPolicy(policy) {
-		return fmt.Errorf("连接策略必须为自动、仅直连或仅中继")
+		return fmt.Errorf("连接策略必须为自动、仅直连、纯 TCP 直连或仅中继")
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -263,7 +273,7 @@ func (h *StateHub) connect(role, code string) (err error) {
 		s.code = code
 		h.mu.Unlock()
 	}
-	config := transport.Config{SignalURL: address, SignalClient: signalClient, Room: code, Role: role, HostToken: token, RelayOnly: settings.Strategy == "relay", DirectOnly: settings.Strategy == "direct", VLAN: settings.VLAN, VLANExclusions: exclusions, Log: h.sessionLog(s), OnChannel: func(peer transport.PeerInfo, dc *webrtc.DataChannel) {
+	config := transport.Config{SignalURL: address, SignalClient: signalClient, Room: code, Role: role, HostToken: token, IPv4Only: settings.IPv4Only, ICEPort: settings.ICEPort, RelayOnly: settings.Strategy == "relay", DirectOnly: settings.Strategy == "direct", TCPOnly: settings.Strategy == "tcp", VLAN: settings.VLAN, VLANExclusions: exclusions, Log: h.sessionLog(s), OnChannel: func(peer transport.PeerInfo, dc *webrtc.DataChannel) {
 		select {
 		case <-s.ready:
 			h.handle(s, peer, dc)
@@ -271,6 +281,9 @@ func (h *StateHub) connect(role, code string) (err error) {
 			_ = dc.Close()
 		}
 	}}
+	if role == "host" {
+		config.TCPPublicIPv4 = settings.TCPPublicIPv4
+	}
 	if vlanService != nil {
 		config.OnStream = vlanService.Handle
 		config.OnChannel = nil
@@ -339,6 +352,7 @@ func (h *StateHub) roomEnded(s *roomSession, err error) {
 	if err != nil {
 		h.lastError = err.Error()
 		h.record(true, "联机诊断", "联机结束 · "+transport.DiagnosticCause(err))
+		h.record(false, "信令与连接原始错误", h.lastError)
 		h.record(true, "连接失败", h.lastError)
 	} else {
 		h.record(true, "联机诊断", "房间已关闭")

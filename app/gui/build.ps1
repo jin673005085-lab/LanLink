@@ -1,6 +1,7 @@
 param(
-    [string]$Version = '0.10.4',
-    [string]$Icon = (Join-Path $PSScriptRoot 'build/windows/LanLink.ico')
+    [string]$Version = '0.11.3',
+    [string]$Icon = (Join-Path $PSScriptRoot 'build/windows/LanLink.ico'),
+    [string]$OutputPath = (Join-Path $PSScriptRoot '../../dist/LanLink-GUI.exe')
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}(\.\d{1,5})?$') { throw '版本号应为三段或四段数字，例如 0.7.0' }
@@ -20,6 +21,7 @@ function Invoke-Npm {
     else { npm.cmd @args }
 }
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 $previousVersion = $env:VITE_LANLINK_VERSION
 Push-Location (Join-Path $PSScriptRoot 'frontend')
 try {
@@ -81,8 +83,7 @@ END
     }
     [IO.File]::Copy((Join-Path $temp 'LanLink.syso'), $resource, $false)
     $resourceCreated = $true
-    New-Item -ItemType Directory -Path dist -Force | Out-Null
-    $output = Join-Path $repoRoot 'dist/LanLink-GUI.exe'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $output) -Force | Out-Null
     go build -tags 'desktop,production' -trimpath -ldflags '-s -w -H windowsgui' -o $output ./app/gui
     if ($LASTEXITCODE -ne 0) { throw 'Windows GUI 构建失败' }
     if ((Get-Item -LiteralPath $output).VersionInfo.ProductVersion -ne $Version) { throw 'EXE 版本资源校验失败' }

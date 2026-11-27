@@ -34,6 +34,14 @@ export default function App() {
   const failed = useRef(false)
   const actionInFlight = useRef(false)
   const diagnosisInFlight = useRef(false)
+  const nextDiagnosis = useRef(0)
+  const [testCooling, setTestCooling] = useState(false)
+  useEffect(() => {
+    if (!testCooling) return
+    const timer = window.setTimeout(() => setTestCooling(false), Math.max(0, nextDiagnosis.current - Date.now()))
+    return () => clearTimeout(timer)
+  }, [testCooling])
+  const nextRoom = useRef(0)
 
   useEffect(() => {
     let canceled = false
@@ -67,10 +75,15 @@ export default function App() {
 
   async function perform<K extends keyof Actions>(name: K, payload: Actions[K]): Promise<boolean> {
     if (!api || actionInFlight.current) return false
+    if (name === 'create' || name === 'join') {
+      if (Date.now() < nextRoom.current) return false
+      nextRoom.current = Date.now() + 3000
+    }
     actionInFlight.current = true
     setBusy(true)
     try {
       await api.action(name, payload)
+      if (name === 'disconnect') nextRoom.current = 0
       setState(await api.state())
       if (name === 'settings' || name === 'policy' || name === 'vlanNoiseFilter') {
         setSettings(await api.settings())
@@ -86,6 +99,7 @@ export default function App() {
   }
 
   async function openRoom(request: SavedRoom) {
+    if (actionInFlight.current || Date.now() < nextRoom.current) return
     lastRoom.current = request
     setModal(undefined)
     if (request.name === 'create') await perform('create', undefined)
@@ -141,7 +155,9 @@ export default function App() {
     finally { vlanDiagnosisInFlight.current = false; setVLANChecking(false) }
   }
   async function diagnose() {
-    if (!api || diagnosisInFlight.current) return
+    if (!api || diagnosisInFlight.current || Date.now() < nextDiagnosis.current) return
+    nextDiagnosis.current = Date.now() + 3000
+    setTestCooling(true)
     diagnosisInFlight.current = true
     setChecking(true)
     setDiagnosisFailed(false)
@@ -187,9 +203,9 @@ export default function App() {
         {page === 'dashboard' && <Dashboard capabilities={api.capabilities} state={state} settings={settings} records={records} recordsFailed={recordsFailed} tab={tab} setTab={setTab} busy={busy} copyCode={() => { void copy() }} onStrategy={strategy => { void perform('policy', strategy) }} onDiscovery={changeDiscovery} onVLAN={enabled => changeVLAN(enabled, () => { void perform('settings', { ...settings, vlan: enabled }) })} onCopyIP={ip => { void copyIP(ip) }} onAction={() => state.status === 'idle' ? setModal('room') : state.status === 'failed' ? retryRoom() : leave()} />}
         {page === 'room' && <RoomPage state={state} busy={busy} onCreate={create} onJoin={join} onCopy={invite => { void copy(invite) }} onCopyIP={ip => { void copyIP(ip) }} onLeave={leave} />}
         {page === 'ports' && <PortsPage capabilities={api.capabilities} state={state} busy={busy} onAdd={item => perform('addTunnel', item)} onToggle={(id, enabled) => { void perform('toggleTunnel', { id, enabled }) }} onRemove={id => { void perform('removeTunnel', { id }) }} onDiscovery={changeDiscovery} />}
-        {page === 'network' && <NetworkPage policyLocked={api.mode === 'real' && !['idle', 'failed'].includes(state.status)} vlanLocked={!['idle', 'failed'].includes(state.status)} capabilities={api.capabilities} settings={settings} busy={busy} diagnosis={diagnosis} checking={checking} diagnosisFailed={diagnosisFailed} onSave={value => { void perform('settings', value) }} onVLAN={changeVLAN} onNoiseFilter={enabled => { void perform('vlanNoiseFilter', { enabled }) }} onTest={() => { void diagnose() }} />}
+        {page === 'network' && <NetworkPage policyLocked={api.mode === 'real' && !['idle', 'failed'].includes(state.status)} vlanLocked={!['idle', 'failed'].includes(state.status)} capabilities={api.capabilities} settings={settings} busy={busy} diagnosis={diagnosis} testCooling={testCooling} checking={checking} diagnosisFailed={diagnosisFailed} onSave={value => { void perform('settings', value) }} onVLAN={changeVLAN} onNoiseFilter={enabled => { void perform('vlanNoiseFilter', { enabled }) }} onTest={() => { void diagnose() }} />}
         {page === 'records' && <RecordCard tab={tab} setTab={setTab} tunnels={state.tunnels} records={records} recordsFailed={recordsFailed} onExport={() => { void exportRecords() }} onSupport={api.mode === 'real' ? () => { void exportRecords('support') } : undefined} />}
-        {page === 'tools' && <ToolsPage vlanDiagnosis={vlanDiagnosis} vlanChecking={vlanChecking} vlanFailed={vlanFailed} onVLANTest={() => { void diagnoseVLAN() }} capabilities={api.capabilities} diagnosis={diagnosis} checking={checking} diagnosisFailed={diagnosisFailed} onTest={() => { void diagnose() }} demo={api.demo ? next => { api.demo?.(next); showPage('dashboard') } : undefined} />}
+        {page === 'tools' && <ToolsPage vlanDiagnosis={vlanDiagnosis} vlanChecking={vlanChecking} vlanFailed={vlanFailed} onVLANTest={() => { void diagnoseVLAN() }} capabilities={api.capabilities} diagnosis={diagnosis} testCooling={testCooling} checking={checking} diagnosisFailed={diagnosisFailed} onTest={() => { void diagnose() }} demo={api.demo ? next => { api.demo?.(next); showPage('dashboard') } : undefined} />}
       </>}
     </AppShell>
     {modal === 'room' && <Modal title="开始联机" onClose={() => setModal(undefined)}><RoomForm busy={busy} onCreate={create} onJoin={join} /></Modal>}

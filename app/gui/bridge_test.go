@@ -352,3 +352,26 @@ func TestVLANNoiseFilterPersists(t *testing.T) {
 		t.Fatal("reopening did not restore the setting")
 	}
 }
+
+func TestDirectPreferencesSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy-port")
+	b := newBridge(true)
+	t.Cleanup(b.hub.Close)
+	b.proxyFile = path
+	if err := b.Action("settings", `{"signalDomain":"http://127.0.0.1:1","stun":[],"strategy":"auto","turn":true,"ipv4Only":true,"icePort":42850}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetPolicy("direct"); err != nil {
+		t.Fatal(err)
+	}
+	next := newBridge(true)
+	t.Cleanup(next.hub.Close)
+	next.proxyFile = path
+	if err := next.restoreNetwork(); err != nil {
+		t.Fatal(err)
+	}
+	got := next.GetSettings()
+	if got.Strategy != "direct" || !got.IPv4Only || got.ICEPort != 42850 || got.SignalDomain != "http://127.0.0.1:1" {
+		t.Fatal(got)
+	}
+}

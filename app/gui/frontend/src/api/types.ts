@@ -3,7 +3,7 @@ export const statusLabels = {
 } as const
 export type Status = keyof typeof statusLabels
 export type Conn = 'direct' | 'relay' | 'connecting' | null
-export type Strategy = 'auto' | 'direct' | 'relay'
+export type Strategy = 'auto' | 'direct' | 'tcp' | 'relay'
 export type Proto = 'tcp' | 'udp'
 export type Measure = number | null
 export type Service = { ok: boolean | null; rttMs: Measure }
@@ -20,7 +20,7 @@ export type State = {
   vlan: { enabled: boolean; ifaceName: string; myIp: string; subnet: string; members: { id: string; ip: string; rttMs: Measure; loss: Measure }[] }
   resource: { appMemMB: Measure; coreMemMB: Measure }
 }
-export type Settings = { signalDomain: string; proxyPort: number; stun: string[]; strategy: Strategy; turn: boolean; vlan: boolean; vlanNoiseFilter: boolean }
+export type Settings = { signalDomain: string; proxyPort: number; ipv4Only: boolean; icePort: number; tcpPublicIpv4: string; stun: string[]; strategy: Strategy; turn: boolean; vlan: boolean; vlanNoiseFilter: boolean }
 export type RecordEntry = { id: string; time: string; title: string; detail: string }
 export type Records = { events: RecordEntry[]; logs: RecordEntry[] }
 export type VLANDiagnosis = { ifaceName: string; exists: boolean; ips: string[]; routes: string[]; firewall: string; members: { id: string; ip: string; rttMs: Measure; loss: Measure; error: string }[]; error: string }

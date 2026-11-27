@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,8 +23,10 @@ func TestSignalClientUsesHTTPConnectForHTTPSAndWSS(t *testing.T) {
 		case "/whoami":
 			_, _ = io.WriteString(w, `{"country":"JP"}`)
 		case "/rooms":
+			time.Sleep(5200 * time.Millisecond) // The proxy must tolerate a cold upstream taking over five seconds.
 			_, _ = io.WriteString(w, `{"v":1,"room":"123456","hostToken":"temporary-host-token-more-than-32-chars"}`)
 		case "/ws":
+			time.Sleep(5200 * time.Millisecond)
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return
@@ -77,7 +80,7 @@ func TestSignalClientUsesHTTPConnectForHTTPSAndWSS(t *testing.T) {
 	tr := client.http().Transport.(*http.Transport)
 	tr.TLSClientConfig = worker.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	tr.DisableKeepAlives = true
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	identity, err := client.WhoAmI(ctx, worker.URL)
 	if err != nil || identity.Country == nil || *identity.Country != "JP" {
@@ -95,5 +98,32 @@ func TestSignalClientUsesHTTPConnectForHTTPSAndWSS(t *testing.T) {
 	_ = ws.CloseNow()
 	if got := count.Load(); got != 3 {
 		t.Fatalf("proxy saw %d CONNECT requests, want 3", got)
+	}
+}
+
+func TestTransientProxyConnectRetryAndGate(t *testing.T) {
+	var attempts atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "CONNECT" {
+			t.Error("expected CONNECT")
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(502)
+		} else {
+			w.WriteHeader(429)
+		}
+	}))
+	defer proxy.Close()
+	client, _ := NewSignalClient(proxy.Listener.Addr().(*net.TCPAddr).Port)
+	_, _, err := client.CreateRoom(context.Background(), "https://signal.invalid")
+	if err == nil || attempts.Load() != 2 || !strings.Contains(DiagnosticCause(err), "HTTP 429") {
+		t.Fatalf("attempts=%d cause=%v", attempts.Load(), err)
+	}
+	attempts.Store(0)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { attempts.Add(1); w.WriteHeader(429) }))
+	defer worker.Close()
+	_, _, err = CreateRoom(context.Background(), worker.URL)
+	if err == nil || attempts.Load() != 1 {
+		t.Fatalf("replayed rate-limited create: %v", err)
 	}
 }

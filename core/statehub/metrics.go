@@ -288,12 +288,14 @@ func (h *StateHub) diagnose(active bool) Diagnosis {
 	suggestions = append([]string{}, suggestions...)
 	services.TURN = ServiceProbe{}
 	switch {
+	case strategy == "tcp":
+		suggestions = append(suggestions, "跨网使用纯 TCP 直连时，需要房主的 TCP 监听端口可从公网访问。")
 	case address == "":
 		suggestions = append(suggestions, "请在网络设置中填写房主提供的信令域名，再重新诊断。")
 	case services.Signal.OK == nil || !*services.Signal.OK:
 		suggestions = append(suggestions, "信令不可达，暂未测试 TURN。请检查信令域名与 HTTPS 网络。使用本地代理时，请确认代理已启动并在网络页保存端口。")
 	case strategy == "direct":
-		suggestions = append(suggestions, "当前为「仅直连」。如需单独验证中继，请双方离房后切到「仅中继」并重新建房。")
+		suggestions = append(suggestions, "当前为「仅直连」，游戏只走成员间的直接连接。")
 	default:
 		ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
 		var elapsed time.Duration
@@ -312,8 +314,12 @@ func (h *StateHub) diagnose(active bool) Diagnosis {
 			suggestions = append(suggestions, "TURN 已取得中继地址。要验证与朋友的中继链路，请双方退出房间，切到「仅中继」再重新建房测试。")
 		}
 	}
-	if identity.NATType == nil {
+	if strategy == "tcp" {
+		suggestions = append(suggestions, "STUN 的 UDP 映射不能验证 TCP 入站，请从另一条网络测试 TCP 端口。")
+	} else if identity.NATType == nil {
 		suggestions = append(suggestions, "如两个 STUN 未能都返回，请检查网络是否允许出站 UDP 3478，可换热点复查。")
+	} else if strategy == "direct" {
+		suggestions = append(suggestions, "请在联机诊断中对照实际 ICE 套接字的 STUN 映射与对端回应数。")
 	} else if *identity.NATType == "映射随目标变化" {
 		suggestions = append(suggestions, "两次映射不同，直连可能困难。建议先用自动策略，让 LanLink 在需要时使用 TURN。")
 	} else {

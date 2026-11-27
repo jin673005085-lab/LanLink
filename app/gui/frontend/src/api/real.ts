@@ -41,7 +41,7 @@ export async function selectNativeApi(): Promise<{ active: boolean; api?: Api }>
     mode: 'real', capabilities: { ...capabilities, discoveryWhileConnected: false, removeTunnel: capabilities.removeTunnel ?? capabilities.addTunnel },
     state: async () => normalize(await bridge.GetState()),
     subscribe: listener => runtime.EventsOnMultiple('state:update', next => listener(normalize(next)), -1),
-    settings: async () => { const settings = await bridge.GetSettings(); return { ...settings, vlanNoiseFilter: settings.vlanNoiseFilter ?? true } },
+    settings: async () => { const settings = await bridge.GetSettings(); return { ...settings, ipv4Only: settings.ipv4Only ?? false, icePort: settings.icePort || 42820, tcpPublicIpv4: settings.tcpPublicIpv4 ?? '', vlanNoiseFilter: settings.vlanNoiseFilter ?? true } },
     records: async () => {
       const records = await bridge.GetRecords()
       return { events: records.events ?? [], logs: records.logs ?? [] }
@@ -56,9 +56,7 @@ export async function selectNativeApi(): Promise<{ active: boolean; api?: Api }>
         case 'removeTunnel': await bridge.RemoveTunnel((payload as Actions['removeTunnel']).id); break
         case 'settings':
           {
-            const current = await bridge.GetSettings()
             await bridge.Action(name, JSON.stringify(payload))
-            if (current.strategy !== (payload as Settings).strategy) await bridge.SetPolicy((payload as Settings).strategy)
           }
           break
         default: await bridge.Action(name, JSON.stringify(payload ?? {}))

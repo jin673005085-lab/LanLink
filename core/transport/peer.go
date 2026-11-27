@@ -2,17 +2,18 @@ package transport
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket/wsjson"
 	"github.com/pion/ice/v4"
-	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 )
 
 const controlLabel = "lanlink/control/v1"
 const directSDPAttribute = "lanlink-direct-only"
+const tcpSDPAttribute = "lanlink-direct-tcp"
 
 func (r *Room) addPeer(info PeerInfo) error {
 	if info.ID == "" || info.ID == r.self || (info.Role != "host" && info.Role != "guest") || (info.Role == "host" && info.ID != r.host) {
@@ -42,16 +43,15 @@ func (r *Room) addPeer(info PeerInfo) error {
 	if r.cfg.RelayOnly {
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
-	var settings webrtc.SettingEngine
-	if r.cfg.VLAN {
-		systemNet, err := stdnet.NewNet()
+	if r.network == nil {
+		network, err := newICENetwork(r.ctx, r.cfg, r.servers)
 		if err != nil {
 			r.mu.Unlock()
-			return fmt.Errorf("读取本机网络接口失败：%w", err)
+			return err
 		}
-		settings.SetNet(vlanICENet{Net: systemNet})
+		r.network = network
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(config)
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(r.network.settings)).NewPeerConnection(config)
 	if err != nil {
 		r.mu.Unlock()
 		return fmt.Errorf("初始化 WebRTC 失败：%w", err)
@@ -62,10 +62,22 @@ func (r *Room) addPeer(info PeerInfo) error {
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
 			candidate := c.ToJSON()
-			// ICE restart 会在 SDP 入队前开始收集，避免新候选被远端按旧 SDP 丢弃。
+			frag := candidateFragment(candidate)
 			p.mu.Lock()
+			defer p.mu.Unlock()
+			if frag == "" || p.localFrag != frag {
+				return
+			}
+			candidate.UsernameFragment = &frag
 			r.enqueue(message{Type: "ice", To: info.ID, Candidate: &candidate})
-			p.mu.Unlock()
+			if r.cfg.DirectOnly && !r.cfg.TCPOnly {
+				switch c.Typ {
+				case webrtc.ICECandidateTypeHost:
+					go r.gatherMapped(p, *c, candidate, DefaultSTUNServers())
+				case webrtc.ICECandidateTypeSrflx:
+					r.cfg.Log(DiagnosticPrefix+"成员 %s 直连备用 UDP %d：已取得 STUN 映射", PeerTag(info.ID), c.RelatedPort)
+				}
+			}
 		}
 	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
@@ -231,19 +243,33 @@ func (r *Room) handle(m message) error {
 		if m.Candidate == nil {
 			return fmt.Errorf("ICE 消息格式无效")
 		}
-		if r.cfg.DirectOnly && relayCandidate(m.Candidate.Candidate) {
+		if r.cfg.TCPOnly && !tcp4Candidate(m.Candidate.Candidate) {
 			return nil
 		}
-		if p.pc.RemoteDescription() == nil {
-			if len(p.pending) >= 128 {
-				return fmt.Errorf("ICE 候选数量超限")
+		if r.cfg.DirectOnly && !r.cfg.TCPOnly && relayCandidate(m.Candidate.Candidate) {
+			return nil
+		}
+		if err := p.incoming.add(*m.Candidate, p.pc.AddICECandidate); err != nil {
+			return err
+		}
+		if addr, port, _, mapped := predictableCandidate(m.Candidate.Candidate); mapped {
+			if p.remoteMapped == nil {
+				p.remoteMapped = map[string]map[int]bool{}
 			}
-			p.pending = append(p.pending, *m.Candidate)
-			return nil
+			if p.remoteMapped[addr] == nil {
+				p.remoteMapped[addr] = map[int]bool{}
+			}
+			p.remoteMapped[addr][port] = true
 		}
-		if err := p.pc.AddICECandidate(*m.Candidate); err != nil {
-			return fmt.Errorf("添加 ICE 候选失败：%w", err)
+		// Only widen ports for candidates that belong to the generation the
+		// peer connection is actually using; a queued candidate would attach to
+		// a transport that does not exist yet. Automatic mode is left alone so a
+		// working TURN session never pays for dozens of extra checks.
+		if r.cfg.DirectOnly && !r.cfg.TCPOnly && !r.cfg.DisablePredict && candidateFragment(*m.Candidate) == p.incoming.current {
+			r.predictRemote(p, *m.Candidate)
 		}
+		return nil
+
 	case "offer", "answer":
 		if m.SDP == nil || m.SDP.Type.String() != m.Type || len(m.SDP.SDP) > 96*1024 {
 			return fmt.Errorf("SDP 消息格式无效")
@@ -260,12 +286,9 @@ func (r *Room) handle(m message) error {
 		if err := p.pc.SetRemoteDescription(*m.SDP); err != nil {
 			return fmt.Errorf("应用远端 SDP 失败：%w", err)
 		}
-		for _, c := range p.pending {
-			if err := p.pc.AddICECandidate(c); err != nil {
-				return fmt.Errorf("应用待处理 ICE 失败：%w", err)
-			}
+		if err := p.incoming.activate(sdpFragment(m.SDP.SDP), p.pc.AddICECandidate); err != nil {
+			return err
 		}
-		p.pending = nil
 		if m.Type == "offer" {
 			answer, err := p.pc.CreateAnswer(nil)
 			if err != nil {
@@ -274,7 +297,7 @@ func (r *Room) handle(m message) error {
 			if err = p.pc.SetLocalDescription(answer); err != nil {
 				return err
 			}
-			r.enqueue(message{Type: "answer", To: m.From, SDP: &answer})
+			r.sendDescription(p, &answer)
 		}
 	default:
 		return fmt.Errorf("未知信令类型：%s", m.Type)
@@ -282,17 +305,30 @@ func (r *Room) handle(m message) error {
 	return nil
 }
 
+func (r *Room) directAttribute() string {
+	if r.cfg.TCPOnly {
+		return tcpSDPAttribute
+	}
+	if r.cfg.DirectOnly {
+		return directSDPAttribute
+	}
+	return ""
+}
+
 func (r *Room) checkDirectPolicy(desc *webrtc.SessionDescription) error {
-	// 未承诺仅直连的对端可以从中继地址发起检查，产生未显式通告的 prflx 候选。
-	marked := false
+	// A peer using TURN can create a peer-reflexive candidate without advertising relay.
+	marked := ""
 	for line := range strings.SplitSeq(desc.SDP, "\n") {
-		if strings.TrimSuffix(line, "\r") == "a="+directSDPAttribute {
-			marked = true
-			break
+		attr := strings.TrimSuffix(strings.TrimPrefix(line, "a="), "\r")
+		if strings.HasPrefix(line, "a=") && (attr == directSDPAttribute || attr == tcpSDPAttribute) {
+			if marked != "" && marked != attr {
+				return fmt.Errorf("对端 SDP 包含冲突的直连策略")
+			}
+			marked = attr
 		}
 	}
-	if r.cfg.DirectOnly != marked {
-		return fmt.Errorf("连接策略不匹配。仅直连需要双方使用支持该策略的版本并选择「仅直连」")
+	if r.directAttribute() != marked {
+		return fmt.Errorf("连接策略不匹配。请两端选择相同的连接策略（UDP 仅直连、TCP 仅直连或自动）")
 	}
 	if r.cfg.DirectOnly {
 		parsed, err := desc.Unmarshal()
@@ -301,13 +337,56 @@ func (r *Room) checkDirectPolicy(desc *webrtc.SessionDescription) error {
 		}
 		for _, media := range parsed.MediaDescriptions {
 			for _, attr := range media.Attributes {
-				if attr.IsICECandidate() && relayCandidate(attr.Value) {
+				if !attr.IsICECandidate() {
+					continue
+				}
+				if relayCandidate(attr.Value) {
 					return fmt.Errorf("仅直连拒绝了对端的 TURN 中继候选")
+				}
+				if r.cfg.TCPOnly && !tcp4Candidate(attr.Value) {
+					return fmt.Errorf("纯 TCP 直连拒绝了对端 SDP 中的非 IPv4 TCP 候选")
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func tcp4Candidate(candidate string) bool {
+	c, err := ice.UnmarshalCandidate(strings.TrimPrefix(candidate, "candidate:"))
+	return err == nil && c.NetworkType() == ice.NetworkTypeTCP4 && c.Type() != ice.CandidateTypeRelay &&
+		(c.TCPType() == ice.TCPTypeActive || c.TCPType() == ice.TCPTypePassive) && usableICEIP(net.ParseIP(c.Address()))
+}
+
+// predictRemote widens a peer's reachable endpoint into adjacent ports. The
+// caller holds p.mu, which also serializes AddICECandidate against restarts.
+func (r *Room) predictRemote(p *peer, base webrtc.ICECandidateInit) {
+	if p.predictedCount >= predictPeerLimit {
+		return
+	}
+	if p.predicted == nil {
+		p.predicted = map[string]bool{}
+	}
+	added := 0
+	for _, candidate := range predictCandidates(base) {
+		addr, port, _, ok := predictableCandidate(candidate.Candidate)
+		if !ok {
+			continue
+		}
+		key := predictionKey(addr, port)
+		if p.predicted[key] {
+			continue
+		}
+		p.predicted[key] = true
+		p.predictedCount++
+		if err := p.pc.AddICECandidate(candidate); err != nil {
+			continue
+		}
+		added++
+	}
+	if added > 0 {
+		r.cfg.Log(DiagnosticPrefix+"成员 %s 映射端口预测：新增 %d 个候选（共 %d）", PeerTag(p.info.ID), added, p.predictedCount)
+	}
 }
 
 func relayCandidate(candidate string) bool {
@@ -324,7 +403,7 @@ func (r *Room) offer(p *peer, restart bool) error {
 func (r *Room) offerLocked(p *peer, restart bool) error {
 	if p.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer {
 		if sdp := p.pc.LocalDescription(); sdp != nil {
-			r.enqueue(message{Type: "offer", To: p.info.ID, SDP: sdp})
+			r.sendDescription(p, sdp)
 		}
 		return nil
 	}
@@ -338,7 +417,7 @@ func (r *Room) offerLocked(p *peer, restart bool) error {
 	if err = p.pc.SetLocalDescription(offer); err != nil {
 		return fmt.Errorf("应用连接协商失败：%w", err)
 	}
-	r.enqueue(message{Type: "offer", To: p.info.ID, SDP: &offer})
+	r.sendDescription(p, &offer)
 	return nil
 }
 
@@ -416,6 +495,10 @@ func (r *Room) logRoute(p *peer) {
 	path := "P2P 直连"
 	if isRelay(pair) {
 		path = "Cloudflare TURN 中继"
+	} else if isPrivateEndpoint(pair.Remote.Address) {
+		// Both ends inside one routed private network: no traversal happened,
+		// which is easy to mistake for a successful hole punch.
+		path = "同一内网直连（未经 NAT 穿透）"
 	}
 	local, remote := pair.Local.Typ.String(), pair.Remote.Typ.String()
 	if selected, ok := p.pc.SCTP().Transport().ICETransport().GetSelectedCandidatePairStats(); ok {
@@ -427,5 +510,6 @@ func (r *Room) logRoute(p *peer) {
 			remote = iceCandidateKind(c)
 		}
 	}
-	r.cfg.Log(DiagnosticPrefix+"成员 %s 已连通，路径：%s（%s ↔ %s）", PeerTag(p.info.ID), path, local, remote)
+	r.cfg.Log(DiagnosticPrefix+"成员 %s 已连通，路径：%s（%s ↔ %s，%s，%s:%d ↔ %s:%d）", PeerTag(p.info.ID), path, local, remote,
+		strings.ToUpper(pair.Local.Protocol.String()), pair.Local.Address, pair.Local.Port, pair.Remote.Address, pair.Remote.Port)
 }

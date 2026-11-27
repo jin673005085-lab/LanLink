@@ -69,33 +69,40 @@ function DiagnosisCard({ diagnosis, checking, failed }: { diagnosis?: Diagnosis;
   return <div className="diagnosis"><div className="setting-row"><b>NAT 映射</b><span>{diagnosis.natType || '未知'}</span></div><p className="capability-note">比较两个 STUN 服务返回的映射，仅反映本次测试，不能判断完整 NAT 类型。</p><ServiceRows services={diagnosis.services} diagnostic />{(advice.length > 0 || diagnosis.suggestions.length > 0) && <><h3 className="diagnosis-heading">建议与详情</h3><ul className="suggestions">{[...advice, ...diagnosis.suggestions].map((text, index) => <li key={index}>{text}</li>)}</ul></>}</div>
 }
 
-export function NetworkPage({ settings, busy, capabilities, diagnosis, checking, diagnosisFailed, onSave, onTest, onVLAN, onNoiseFilter, policyLocked, vlanLocked }: { settings: Settings; busy: boolean; capabilities: Capabilities; diagnosis?: Diagnosis; checking: boolean; diagnosisFailed: boolean; onSave: (settings: Settings) => void; onTest: () => void; onVLAN: (enabled: boolean, apply: () => void) => void; onNoiseFilter: (enabled: boolean) => void; policyLocked: boolean; vlanLocked: boolean }) {
+export function NetworkPage({ settings, busy, capabilities, diagnosis, checking, testCooling, diagnosisFailed, onSave, onTest, onVLAN, onNoiseFilter, policyLocked, vlanLocked }: { settings: Settings; busy: boolean; capabilities: Capabilities; diagnosis?: Diagnosis; checking: boolean; testCooling: boolean; diagnosisFailed: boolean; onSave: (settings: Settings) => void; onTest: () => void; onVLAN: (enabled: boolean, apply: () => void) => void; onNoiseFilter: (enabled: boolean) => void; policyLocked: boolean; vlanLocked: boolean }) {
   const [domain, setDomain] = useState(settings.signalDomain)
   const [proxyPort, setProxyPort] = useState(settings.proxyPort ? String(settings.proxyPort) : '')
+  const [ipv4Only, setIPv4Only] = useState(settings.ipv4Only)
+  const [icePort, setIcePort] = useState(String(settings.icePort))
+  const [tcpPublicIpv4, setTcpPublicIpv4] = useState(settings.tcpPublicIpv4)
   const [stun, setStun] = useState(settings.stun.join('\n'))
   const [strategy, setStrategy] = useState(settings.strategy)
+  const tcp = strategy === 'tcp'
   const [turn, setTurn] = useState(settings.turn)
   const [vlan, setVlan] = useState(settings.vlan ?? false)
   return <div className="page-grid network-page">
     <Card><CardTitle icon={Settings2}>网络设置</CardTitle>{capabilities.details && <p className="capability-note">{capabilities.details}</p>}
-      <form className="settings-form" onSubmit={e => { e.preventDefault(); onSave({ signalDomain: domain.trim(), proxyPort: Number(proxyPort), stun: stun.split(/\r?\n/).map(item => item.trim()).filter(Boolean), strategy, turn, vlan, vlanNoiseFilter: settings.vlanNoiseFilter }) }}>
+      <form className="settings-form" onSubmit={e => { e.preventDefault(); onSave({ signalDomain: domain.trim(), proxyPort: Number(proxyPort), ipv4Only, icePort: Number(icePort), tcpPublicIpv4: tcpPublicIpv4.trim(), stun: stun.split(/\r?\n/).map(item => item.trim()).filter(Boolean), strategy, turn, vlan, vlanNoiseFilter: settings.vlanNoiseFilter }) }}>
         <label>信令域名<input value={domain} onChange={e => setDomain(e.target.value)} placeholder="signal.example.com" required /></label>
         <label>本地 HTTP 代理端口<input type="number" inputMode="numeric" min={1} max={65535} step={1} value={proxyPort} onChange={e => setProxyPort(e.target.value)} placeholder="7897" aria-describedby="proxy-port-help" disabled={busy || policyLocked} /><small id="proxy-port-help" className="muted">只代理信令服务请求，游戏流量走成员间的连接。留空使用默认网络设置。</small></label>
+        <div className="setting-row"><b>仅 IPv4 模式</b><Switch checked={ipv4Only || tcp} label="仅 IPv4 模式" disabled={busy || policyLocked || tcp} onChange={setIPv4Only} /></div>
+        <label>{tcp ? '直连 TCP 监听端口' : '直连 UDP 首选端口'}<input type="number" min={1} max={65535} step={1} required value={icePort} onChange={e => setIcePort(e.target.value)} disabled={busy || policyLocked} /></label>
+        {tcp && <label>房主公网 IPv4（选填）<input value={tcpPublicIpv4} onChange={e => setTcpPublicIpv4(e.target.value)} disabled={busy || policyLocked} /><small className="muted">同一局域网留空。跨网时，把路由器的同号 TCP 端口转发到电脑，再填公网 IPv4。</small></label>}
         <label>STUN 列表<textarea rows={3} value={stun} onChange={e => setStun(e.target.value)} placeholder={capabilities.customStun ? "每行一个主机和端口" : "由信令服务器配置"} required={capabilities.customStun} disabled={!capabilities.customStun} /></label>
         <div><span className="field-label">连接策略</span><Segmented options={strategiesFor(capabilities.directOnly)} value={strategy} onChange={setStrategy} label="连接策略" disabled={policyLocked || busy} />{strategy === 'direct' && <p className="muted">双方均需选择仅直连。若打洞失败，游戏不会改走中继。</p>}</div>
-        <div className="setting-row"><b>启用 TURN</b><Switch checked={strategy !== 'direct' && turn} label="启用 TURN" disabled={strategy === 'direct' || !capabilities.disableTurn} onChange={setTurn} /></div>
+        <div className="setting-row"><b>启用 TURN</b><Switch checked={strategy !== 'direct' && !tcp && turn} label="启用 TURN" disabled={strategy === 'direct' || tcp || !capabilities.disableTurn} onChange={setTurn} /></div>
         <div className="setting-row"><div><b>虚拟局域网</b><p className="muted">切换为虚拟网卡模式，在房间里通过虚拟 IP 和游戏原端口互连。需要管理员权限。</p></div><Switch checked={vlan} label="虚拟局域网" disabled={busy || vlanLocked} onChange={enabled => onVLAN(enabled, () => setVlan(enabled))} /></div>
         <div className="setting-row"><div><b>过滤局域网噪音</b><p className="muted">过滤 NetBIOS、SSDP、mDNS 和 LLMNR，保留 Minecraft 公告。</p></div><Switch checked={settings.vlanNoiseFilter} label="过滤局域网噪音" disabled={busy} onChange={onNoiseFilter} /></div>
         <button className="primary-button" disabled={busy || policyLocked}>保存设置</button>
       </form>
     </Card>
-    <Card><CardTitle icon={Stethoscope}>服务测试</CardTitle><button className="secondary-button" onClick={onTest} disabled={checking || !capabilities.diagnose}>{checking ? '测试中' : '测试已保存的设置'}</button>{capabilities.diagnose ? <DiagnosisCard diagnosis={diagnosis} checking={checking} failed={diagnosisFailed} /> : <p className="capability-note mt-3">当前服务不支持网络诊断。</p>}</Card>
+    <Card><CardTitle icon={Stethoscope}>服务测试</CardTitle><button className="secondary-button" onClick={onTest} disabled={checking || testCooling || !capabilities.diagnose}>{checking ? '测试中' : '测试已保存的设置'}</button>{capabilities.diagnose ? <DiagnosisCard diagnosis={diagnosis} checking={checking} failed={diagnosisFailed} /> : <p className="capability-note mt-3">当前服务不支持网络诊断。</p>}</Card>
   </div>
 }
 
-export function ToolsPage({ diagnosis, checking, diagnosisFailed, onTest, vlanDiagnosis, vlanChecking, vlanFailed, onVLANTest, demo, capabilities }: { diagnosis?: Diagnosis; checking: boolean; diagnosisFailed: boolean; onTest: () => void; vlanDiagnosis?: VLANDiagnosis; vlanChecking: boolean; vlanFailed: boolean; onVLANTest: () => void; capabilities: Capabilities; demo?: (status: Status | 'cycle') => void }) {
+export function ToolsPage({ diagnosis, checking, testCooling, diagnosisFailed, onTest, vlanDiagnosis, vlanChecking, vlanFailed, onVLANTest, demo, capabilities }: { diagnosis?: Diagnosis; checking: boolean; testCooling: boolean; diagnosisFailed: boolean; onTest: () => void; vlanDiagnosis?: VLANDiagnosis; vlanChecking: boolean; vlanFailed: boolean; onVLANTest: () => void; capabilities: Capabilities; demo?: (status: Status | 'cycle') => void }) {
   return <div className="page-grid">
-    <Card><CardTitle icon={Stethoscope}>网络诊断</CardTitle><button className="primary-button" onClick={onTest} disabled={checking || !capabilities.diagnose}>{checking ? '诊断中' : '开始诊断'}</button>{capabilities.diagnose ? <DiagnosisCard diagnosis={diagnosis} checking={checking} failed={diagnosisFailed} /> : <p className="capability-note mt-3">当前服务不支持网络诊断。</p>}</Card>
+    <Card><CardTitle icon={Stethoscope}>网络诊断</CardTitle><button className="primary-button" onClick={onTest} disabled={checking || testCooling || !capabilities.diagnose}>{checking ? '诊断中' : '开始诊断'}</button>{capabilities.diagnose ? <DiagnosisCard diagnosis={diagnosis} checking={checking} failed={diagnosisFailed} /> : <p className="capability-note mt-3">当前服务不支持网络诊断。</p>}</Card>
     <Card><CardTitle icon={Waypoints}>虚拟网卡诊断</CardTitle><button className="secondary-button" onClick={onVLANTest} disabled={vlanChecking}>{vlanChecking ? '诊断中' : '诊断虚拟网卡'}</button>
       {vlanChecking ? <div className="skeleton diagnostic-skeleton" role="status" aria-label="正在诊断虚拟网卡" /> : vlanFailed ? <Empty text="虚拟网卡诊断失败，请重试" /> : !vlanDiagnosis ? <Empty text="暂无诊断结果，请先开始诊断" /> : <div className="vlan-diagnosis">
         <div className="setting-row"><b>网卡</b><span>{vlanDiagnosis.ifaceName || 'LanLink'} · {vlanDiagnosis.exists ? '存在' : '未找到'}</span></div>

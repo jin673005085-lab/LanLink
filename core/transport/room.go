@@ -15,13 +15,22 @@ import (
 )
 
 type Config struct {
-	SignalURL      string
-	SignalClient   *SignalClient
-	Room           string
-	Role           string
-	HostToken      string
-	RelayOnly      bool
-	DirectOnly     bool
+	SignalURL     string
+	SignalClient  *SignalClient
+	Room          string
+	Role          string
+	HostToken     string
+	RelayOnly     bool
+	DirectOnly    bool
+	TCPOnly       bool
+	TCPPublicIPv4 string
+	IPv4Only      bool
+	ICEPort       int
+	// Predict expands the peer's mapped endpoint into nearby ports so checks
+	// leave before the peer's NAT filter closes. On unless DisablePredict.
+	DisablePredict bool
+	// DisableUPnP turns off automatic gateway port mapping.
+	DisableUPnP    bool
 	VLAN           bool
 	VLANExclusions []uint8
 	OnChannel      func(PeerInfo, *webrtc.DataChannel)
@@ -34,7 +43,9 @@ type peer struct {
 	info                                PeerInfo
 	pc                                  *webrtc.PeerConnection
 	mu                                  sync.Mutex // 串行处理 SDP 协商与待应用候选。
-	pending                             []webrtc.ICECandidateInit
+	incoming                            candidateQueue
+	localFrag                           string
+	mapped                              []webrtc.ICECandidateInit
 	recovering                          bool
 	control                             *webrtc.DataChannel
 	listed                              bool
@@ -42,6 +53,11 @@ type peer struct {
 	rtt                                 time.Duration
 	probeIndex, probeCount, probeMissed uint64
 	probeOutcomes                       [30]bool
+	predicted                           map[string]bool
+	predictedCount                      int
+	// remoteMapped 记录对端通过信令通告的真实映射端口（不含本地预测出来的），
+	// 同一 IP 的多个端口就是对端为对称型 NAT 的证据。
+	remoteMapped map[string]map[int]bool
 }
 
 type Room struct {
@@ -57,6 +73,7 @@ type Room struct {
 	self, host, token, endpoint string
 	mu                          sync.RWMutex
 	peers                       map[string]*peer
+	network                     *iceNetwork
 	servers                     []webrtc.ICEServer
 	send                        chan message
 	done                        chan struct{}
@@ -72,6 +89,15 @@ func Connect(ctx context.Context, cfg Config) (*Room, error) {
 	if !validRoom(cfg.Room) || (cfg.Role != "host" && cfg.Role != "guest") {
 		return nil, fmt.Errorf("请输入六位数字房间码和有效角色")
 	}
+	if cfg.ICEPort < 0 || cfg.ICEPort > 65535 {
+		return nil, fmt.Errorf("ICE 端口须在 1–65535 之间")
+	}
+	if cfg.TCPOnly {
+		cfg.DirectOnly, cfg.IPv4Only = true, true
+		if err := ValidateTCPPublicIPv4(cfg.TCPPublicIPv4); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.DirectOnly && cfg.RelayOnly {
 		return nil, fmt.Errorf("仅直连和仅中继不能同时启用")
 	}
@@ -83,10 +109,9 @@ func Connect(ctx context.Context, cfg Config) (*Room, error) {
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	r := &Room{ctx: rctx, cancel: cancel, cfg: cfg, endpoint: base.String(), peers: make(map[string]*peer), send: make(chan message, 256), done: make(chan struct{})}
-	handshake, stop := context.WithTimeout(ctx, 20*time.Second)
-	defer stop()
+
 	cfg.Log(DiagnosticPrefix + "正在通过 WebSocket 加入房间")
-	ws, joined, err := r.dialSignal(handshake, false)
+	ws, joined, err := r.dialSignal(rctx, false)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -100,11 +125,20 @@ func Connect(ctx context.Context, cfg Config) (*Room, error) {
 		}
 	}
 	var creds credentials
-	if cfg.DirectOnly {
-		r.servers = []webrtc.ICEServer{stunICEServer()}
+	if cfg.TCPOnly || cfg.DirectOnly {
+		// Bind the fixed port and ask the gateway for a mapping before any peer
+		// arrives: a mapping that appears mid-negotiation is too late to help.
+		if cfg.DirectOnly {
+			r.servers = []webrtc.ICEServer{stunICEServer()}
+		}
+		r.network, err = newICENetwork(rctx, cfg, r.servers)
+		if err != nil {
+			r.Close()
+			return nil, err
+		}
 	} else {
 		cfg.Log(DiagnosticPrefix + "正在申请 TURN 中继凭证")
-		creds, err = r.fetchCredentials(handshake)
+		creds, err = r.fetchCredentials(rctx)
 		if err != nil {
 			ws.CloseNow()
 			cancel()
@@ -203,6 +237,17 @@ func (r *Room) fail(err error) {
 		if ws != nil {
 			ws.CloseNow()
 		}
+		if r.network != nil {
+			if r.network.mapper != nil {
+				_ = r.network.mapper.Close()
+			}
+			if r.network.mux != nil {
+				_ = r.network.mux.Close()
+			}
+			if r.network.tcpMux != nil {
+				_ = r.network.tcpMux.Close()
+			}
+		}
 		close(r.done)
 		for _, pc := range pcs {
 			go pc.Close()
@@ -214,7 +259,7 @@ func (r *Room) enqueue(m message) {
 	m.Version = protocolVersion
 	if r.cfg.DirectOnly && m.SDP != nil {
 		sdp := *m.SDP
-		sdp.SDP += "a=" + directSDPAttribute + "\r\n"
+		sdp.SDP += "a=" + r.directAttribute() + "\r\n"
 		m.SDP = &sdp
 	}
 	r.mu.RLock()
@@ -362,5 +407,5 @@ func (r *Room) refreshLoop(ttl int) {
 
 // DefaultSTUNServers returns the same endpoints used for ICE and NAT diagnostics.
 func DefaultSTUNServers() []string {
-	return []string{"stun.cloudflare.com:3478", "stun.miwifi.com:3478"}
+	return []string{"stun.miwifi.com:3478", "stun.cloudflare.com:3478"}
 }

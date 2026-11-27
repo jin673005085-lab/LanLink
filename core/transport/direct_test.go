@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ func TestDirectOnlyDataChannel(t *testing.T) {
 	}
 	host, guest := connect("host"), connect("guest")
 	for _, room := range []*Room{host, guest} {
+		if len(room.servers) != 1 || !slices.Equal(room.servers[0].URLs, stunICEServer().URLs) {
+			t.Fatalf("direct ICE must gather fresh-port mappings using STUN only: %v", room.servers)
+		}
 		await(t, ctx, func() bool {
 			peers := room.Stats().Peers
 			return len(peers) == 1 && peers[0].Route == "direct"

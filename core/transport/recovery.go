@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -132,6 +133,16 @@ func (r *Room) reconcilePeers(infos []PeerInfo) error {
 }
 
 func (r *Room) dialSignal(ctx context.Context, resume bool) (*websocket.Conn, message, error) {
+	var ws *websocket.Conn
+	var joined message
+	err := signalAttempt(ctx, "WebSocket 入房", 20*time.Second, func(attempt context.Context) (err error) {
+		ws, joined, err = r.dialSignalOnce(attempt, resume)
+		return err
+	})
+	return ws, joined, err
+}
+
+func (r *Room) dialSignalOnce(ctx context.Context, resume bool) (*websocket.Conn, message, error) {
 	var joined message
 	u, _ := url.Parse(r.endpoint + "/ws")
 	if u.Scheme == "https" {
@@ -157,7 +168,9 @@ func (r *Room) dialSignal(ctx context.Context, resume bool) (*websocket.Conn, me
 		headers.Set("Authorization", "Bearer "+r.cfg.HostToken)
 	}
 	u.RawQuery = q.Encode()
-	ws, response, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: r.cfg.SignalClient.http(), HTTPHeader: headers})
+	client := *r.cfg.SignalClient.http()
+	client.Timeout = 0 // The handshake context owns both HTTP upgrade and the first room message.
+	ws, response, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: &client, HTTPHeader: headers})
 	if err != nil {
 		if response != nil && response.Body != nil {
 			data, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
@@ -168,6 +181,9 @@ func (r *Room) dialSignal(ctx context.Context, resume bool) (*websocket.Conn, me
 			return nil, joined, r.cfg.SignalClient.connectionError(err)
 		}
 		return nil, joined, fmt.Errorf("无法连接信令，请检查房间码、房主状态和域名：%w", err)
+	}
+	if stage, ok := ctx.Value(signalStageKey{}).(*atomic.Value); ok {
+		stage.Store("读取首帧")
 	}
 	ws.SetReadLimit(128 * 1024)
 	if err = wsjson.Read(ctx, ws, &joined); err != nil {

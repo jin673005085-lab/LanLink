@@ -4,6 +4,9 @@ import "lanlink/core/service/portforward"
 
 type Settings struct {
 	SignalDomain    string   `json:"signalDomain"`
+	IPv4Only        bool     `json:"ipv4Only"`
+	ICEPort         int      `json:"icePort"`
+	TCPPublicIPv4   string   `json:"tcpPublicIpv4"`
 	ProxyPort       int      `json:"proxyPort"`
 	STUN            []string `json:"stun"`
 	Strategy        string   `json:"strategy"`

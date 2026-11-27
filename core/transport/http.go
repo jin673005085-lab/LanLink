@@ -3,14 +3,18 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +39,12 @@ func NewSignalClient(proxyPort int) (*SignalClient, error) {
 	proxy := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort))}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = http.ProxyURL(proxy)
+	tr.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+		if res.StatusCode != http.StatusOK {
+			return &responseStatusError{status: res.StatusCode, detail: "本地代理 CONNECT"}
+		}
+		return nil
+	}
 	client := *httpClient
 	client.Transport = tr
 	return &SignalClient{client: &client}, nil
@@ -170,7 +180,9 @@ func (c *SignalClient) CreateRoom(ctx context.Context, signalURL string) (room, 
 		Room      string `json:"room"`
 		HostToken string `json:"hostToken"`
 	}
-	err = c.requestJSON(ctx, http.MethodPost, u.String()+"/rooms", "", nil, &result)
+	err = signalAttempt(ctx, "创建房间", 15*time.Second, func(attempt context.Context) error {
+		return c.requestJSON(attempt, http.MethodPost, u.String()+"/rooms", "", nil, &result)
+	})
 	if err != nil {
 		return "", "", err
 	}
@@ -185,4 +197,57 @@ func validRoom(code string) bool {
 		return false
 	}
 	return strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) == -1
+}
+
+type signalStageKey struct{}
+type signalFailure struct {
+	op, stage string
+	number    int
+	elapsed   time.Duration
+	err       error
+}
+
+func (e *signalFailure) Error() string { return fmt.Sprintf("%s：%v", DiagnosticCause(e), e.err) }
+func (e *signalFailure) Unwrap() error { return e.err }
+
+func signalAttempt(parent context.Context, op string, budget time.Duration, call func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
+	for number := 1; ; number++ {
+		var stage atomic.Value
+		stage.Store("连接信令或代理")
+		var connected atomic.Bool
+		trace := &httptrace.ClientTrace{
+			DNSStart:     func(httptrace.DNSStartInfo) { stage.Store("DNS") },
+			ConnectStart: func(string, string) { stage.Store("TCP 连接") },
+			ConnectDone: func(_, _ string, err error) {
+				if err == nil {
+					stage.Store("TCP 已通，等待代理 CONNECT 或 TLS")
+				}
+			},
+			TLSHandshakeStart:    func() { stage.Store("TLS 握手") },
+			GotConn:              func(httptrace.GotConnInfo) { connected.Store(true); stage.Store("发送 HTTP 请求") },
+			WroteRequest:         func(httptrace.WroteRequestInfo) { stage.Store("等待 HTTP 响应") },
+			GotFirstResponseByte: func() { stage.Store("读取 HTTP 响应") },
+		}
+		started := time.Now()
+		err := call(httptrace.WithClientTrace(context.WithValue(ctx, signalStageKey{}, &stage), trace))
+		if err == nil {
+			return nil
+		}
+		failure := &signalFailure{op, stage.Load().(string), number, time.Since(started), err}
+		// A room may already exist once HTTP obtains a connection. Do not repeat an ambiguous POST/join.
+		var status *responseStatusError
+		var cert *tls.CertificateVerificationError
+		if number == 2 || connected.Load() || ctx.Err() != nil || (errors.As(err, &status) && status.status != 502 && status.status != 503 && status.status != 504) || errors.As(err, &cert) {
+			return failure
+		}
+		timer := time.NewTimer(350 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

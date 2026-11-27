@@ -22,7 +22,7 @@ export function createMock(): Api {
   let discovery = true
   let upTotal = 0, downTotal = 0, upPeak = 0, downPeak = 0
   let tunnels = examples.map(tunnel => ({ ...tunnel }))
-  let settings: Settings = { signalDomain: 'signal.lanlink.example', proxyPort: 0, stun: ['stun.cloudflare.com:3478', 'stun.miwifi.com:3478'], strategy: 'auto', turn: true, vlan: false, vlanNoiseFilter: true }
+  let settings: Settings = { signalDomain: 'signal.lanlink.example', proxyPort: 0, ipv4Only: false, icePort: 42820, tcpPublicIpv4: '', stun: ['stun.miwifi.com:3478', 'stun.cloudflare.com:3478'], strategy: 'auto', turn: true, vlan: false, vlanNoiseFilter: true }
   const records: Records = { events: [], logs: [] }
   const listeners = new Set<(state: State) => void>()
   let timer: number | undefined
@@ -45,7 +45,7 @@ export function createMock(): Api {
   function snapshot(): State {
     const { up, down } = rates()
     const online = status === 'connected' || status === 'reconnecting'
-    const path = (conn: Conn): Conn => status === 'reconnecting' ? 'connecting' : settings.strategy === 'relay' ? 'relay' : settings.strategy === 'direct' || !settings.turn ? 'direct' : conn
+    const path = (conn: Conn): Conn => status === 'reconnecting' ? 'connecting' : settings.strategy === 'relay' ? 'relay' : settings.strategy === 'direct' || settings.strategy === 'tcp' || !settings.turn ? 'direct' : conn
     return {
       status, failReason: status === 'failed' ? '等待对等连接超时，请检查网络设置或启用 TURN 后重试。' : '', uptimeSec: uptime,
       me: { publicIp: '203.0.113.24', country: 'CN', org: '中国电信', natType: '端口受限锥形', lanIp: '192.168.1.27', quality: status === 'connected' ? 'good' : status === 'reconnecting' ? 'fair' : status === 'failed' ? 'poor' : '' },

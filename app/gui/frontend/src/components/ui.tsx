@@ -2,10 +2,10 @@ import { CircleAlert, Inbox, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { Conn, Measure, Strategy } from '../api/types'
 
-export const strategyLabels: Record<Strategy, string> = { auto: '自动', direct: '仅直连', relay: '仅中继' }
+export const strategyLabels: Record<Strategy, string> = { auto: '自动', direct: '仅直连', tcp: '纯 TCP 直连', relay: '仅中继' }
 const connLabels: Record<NonNullable<Conn>, string> = { direct: '直连', relay: '中继', connecting: '连接中' }
 export const connLabel = (conn: Conn) => conn ? connLabels[conn] : '—'
-export const strategiesFor = (directOnly: boolean) => ({ ...strategyLabels, ...(!directOnly && { direct: '' }) })
+export const strategiesFor = (directOnly: boolean) => ({ ...strategyLabels, ...(!directOnly && { direct: '', tcp: '' }) })
 export const portLabel = (port: number) => port > 0 ? String(port) : '—'
 export const ms = (value: Measure) => value == null ? '—' : `${Math.round(value)} ms`
 export function metric(value: Measure, rate = false): [string, string] {

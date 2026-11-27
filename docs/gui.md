@@ -8,7 +8,7 @@ Windows 桌面版默认连接真实 Go core，界面需要 WebView2 运行时。
 
 默认信令为 `https://lanlink.example.com`。
 
-如需使用本地 HTTP 代理，先启动代理，再到「网络」将「本地 HTTP 代理端口」填为代理的混合端口（Clash Verge Rev / Clash for Windows 常见 `7897`，FlClash / Mihomo 常见 `7890`）。点击「保存设置」，再点「测试已保存的设置」。端口保存在当前 Windows 用户设置中。清空端口并保存会恢复默认网络设置。代理处理 Worker 的 HTTPS 请求和信令 WebSocket，游戏数据通过 WebRTC 传输。
+如需使用本地 HTTP 代理，先启动代理，再到「网络」将「本地 HTTP 代理端口」填为 `7897`。点击「保存设置」，再点「测试已保存的设置」。端口保存在当前 Windows 用户设置中。清空端口并保存会恢复默认网络设置。代理处理 Worker 的 HTTPS 请求和信令 WebSocket，游戏数据通过 WebRTC 传输。
 
 信令域名可在「网络」修改本次运行的设置，也可在启动前设定 `LANLINK_SIGNAL_URL`。`--mock` 可打开演示模式。真实和演示模式共用单实例，同一时间只打开一个。
 

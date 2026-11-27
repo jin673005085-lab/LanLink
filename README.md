@@ -39,24 +39,12 @@ lanlink.exe join 123456 --signal https://lanlink.example.com --listen 127.0.0.1:
 
 仅验收阶段 2 连通性时，两端加 `-mc=false` 即可，无需启动游戏；连通后自动打印直连/中继和双方 RTT。两端均加 `--force-relay` 检查 TURN。原 `-room`、`-relay-only` 参数继续兼容。
 
-## 连不上信令时用本地代理
-
-如果直连信令域名被重置、超时（中国大陆网络很常见），可以让 LanLink 走本机已有的 Clash 系代理。代理只接管 HTTPS 请求和信令 WebSocket，游戏数据仍然走 WebRTC，不经过代理。
-
-1. 先启动 Clash 客户端，确认它的「混合端口 / Mixed Port」值。常见默认值：Clash Verge Rev、Clash for Windows 多为 `7897`，FlClash、Mihomo 多为 `7890`。
-2. GUI：进入「网络」，把「本地 HTTP 代理端口」填成该端口，例如 `7897`，点「保存设置」，再点「测试已保存的设置」。清空端口并保存即恢复直连。
-3. CLI：两端都加 `--proxy-port`，值必须与代理端口一致。
-
-```powershell
-.\dist\lanlink.exe host --signal https://lanlink.example.com --proxy-port 7897
-.\dist\lanlink.exe join 123456 --signal https://lanlink.example.com --listen 0.0.0.0:25565 --proxy-port 7897
-```
-
-代理只作用于 `127.0.0.1:<端口>`，不会修改 Windows 系统代理设置。若代理端口填错，表现是「无法连接信令服务」，把端口改对或留空即可。也可以用 `LANLINK_SIGNAL_URL` 环境变量切换到其他信令域名。
-
 信令暂时断开会保留已有 P2P，自动用内存中的临时令牌恢复；Worker 为掉线成员保留两分钟身份。ICE 失败后自动重新协商。网络故障期间已中断的游戏 TCP 不保证透明恢复，必要时在游戏内重新连接。长于一小时的真实 Cloudflare 中继会话仍需单独验收。
 
 ## 验收与设计
+
+- [异网直连实测与排查](docs/cross-network.md)：本机 NAT 实测数据、自动端口映射、端口预测、
+  `lanlink nat` 用法，以及「为什么以前能直连、现在只能中继」。
 
 - [发给朋友的三步说明](docs/friends.md)。
 

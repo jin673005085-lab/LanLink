@@ -18,6 +18,8 @@ type options struct {
 	ProxyPort int
 	RelayOnly bool
 	VLAN      bool
+	NoUPnP    bool
+	NoPredict bool
 	Service   portforward.Config
 }
 
@@ -36,6 +38,8 @@ func parseOptions(args []string, defaultSignal string) (options, error) {
 	fs.IntVar(&opts.ProxyPort, "proxy-port", 0, "本机信令 HTTP 代理端口")
 	fs.BoolVar(&opts.RelayOnly, "force-relay", false, "强制 Cloudflare TURN")
 	fs.BoolVar(&opts.VLAN, "vlan", false, "启用 Windows 虚拟局域网")
+	fs.BoolVar(&opts.NoUPnP, "no-upnp", false, "不向路由器申请自动端口映射")
+	fs.BoolVar(&opts.NoPredict, "no-predict", false, "关闭对端映射端口预测")
 	var legacyRelay bool
 	var udp udpOption
 	fs.BoolVar(&legacyRelay, "relay-only", false, "兼容旧版强制中继参数")
