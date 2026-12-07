@@ -12,11 +12,7 @@ export function StatusCard({ state, busy, onAction, onCopy }: { state: State; bu
   const { me, room, status, uptimeSec } = state
   const pending = status === 'signaling' || status === 'punching' || status === 'reconnecting'
   return <Card className="status-card span-7">
-    <svg className="status-glow" viewBox="0 0 480 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <defs><radialGradient id="status-light"><stop stopColor="#0A66E8" stopOpacity=".23" /><stop offset="1" stopColor="#0A66E8" stopOpacity="0" /></radialGradient></defs>
-      <ellipse cx="314" cy="105" rx="192" ry="134" fill="url(#status-light)" />
-      <path d="M 205 -30 C 234 83 347 37 462 92 M 172 -16 C 231 108 338 64 485 126 M 145 -2 C 231 133 343 91 507 160" fill="none" stroke="#5396F0" strokeOpacity=".18" />
-    </svg>
+    <div className="status-orbits" aria-hidden="true" />
     <div className="status-content">
       <CardTitle icon={Activity} trailing={<span className="status-pills"><Pill tone="blue">{state.vlan.enabled ? '虚拟局域网' : '端口转发'}</Pill><Pill tone={statusTone[status]}>{statusLabels[status]}</Pill></span>}>连接状态</CardTitle>
       <div className="status-main">
@@ -24,7 +20,8 @@ export function StatusCard({ state, busy, onAction, onCopy }: { state: State; bu
           <p className="muted status-subtitle">{me.org || '运营商 —'}<span>·</span>{me.natType ? `NAT ${me.natType}` : 'NAT —'}</p>
         </div>
         <button type="button" className={`play-button ${status}`} aria-label={actionLabels[status]} title={actionLabels[status]} onClick={onAction} disabled={busy}>
-          {pending ? <span className="connection-ring" aria-hidden="true" /> : status === 'connected' ? <Square size={24} fill="currentColor" /> : status === 'failed' ? <RotateCcw size={28} /> : <Play size={28} fill="currentColor" />}
+          {pending ? <span className="connection-ring" aria-hidden="true" /> : status === 'connected' ? <Square size={14} fill="currentColor" /> : status === 'failed' ? <RotateCcw size={15} /> : <Play size={15} fill="currentColor" />}
+          <span>{actionLabels[status]}</span>
         </button>
       </div>
       <div className="status-meta">

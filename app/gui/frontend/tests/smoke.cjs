@@ -106,12 +106,12 @@ async function main() {
       for (const [width, height] of [[1180, 760], [1000, 690], [999, 690], [980, 640]]) {
         await page.setViewportSize({ width, height })
         const info = await page.evaluate(() => ({
-          sidebar: document.querySelector('.sidebar').getBoundingClientRect().width,
+          sidebar: parseFloat(getComputedStyle(document.querySelector('.app-shell')).gridTemplateColumns),
           overflow: document.querySelector('main').scrollWidth > document.querySelector('main').clientWidth + 1,
           columns: getComputedStyle(document.querySelector('.dashboard-grid')).gridTemplateColumns.split(' ').length,
           color: getComputedStyle(document.body).backgroundColor,
         }))
-        assert.equal(info.sidebar, width < 1000 ? 68 : 178)
+        assert.equal(info.sidebar, width < 1080 ? 68 : 190)
         assert.equal(info.overflow, false, `dashboard overflow at ${width} ${scheme}`)
         const [discoveryCard, vlanCard] = await page.locator('.dashboard-switches > .card').evaluateAll(cards => cards.map(card => ({
           top: card.offsetTop, left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth,
@@ -120,13 +120,13 @@ async function main() {
         assert.equal(discoveryCard.top, vlanCard.top, `switch cards stacked at ${width} ${scheme}`)
         assert.ok(discoveryCard.right < vlanCard.left && discoveryCard.fits && vlanCard.fits, `switch cards overflow at ${width} ${scheme}`)
         assert.equal(info.columns, 12)
-        assert.equal(info.color, scheme === 'light' ? 'rgb(237, 240, 245)' : 'rgb(15, 18, 23)')
+        assert.equal(info.color, scheme === 'light' ? 'rgb(233, 239, 251)' : 'rgb(14, 21, 36)')
         if (width === 1180 || width === 980) await page.screenshot({ path: path.join(out, `dashboard-${scheme}-${width}.png`) })
       }
     }
     await page.setViewportSize({ width: 1180, height: 760 })
     await button('折叠侧栏').click()
-    assert.equal(await page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().width), 68)
+    assert.equal(await page.locator('.app-shell').evaluate(element => parseFloat(getComputedStyle(element).gridTemplateColumns)), 68)
     await button('展开侧栏').click()
     await button('停止联机').click()
     await statusCard.getByText('未连接', { exact: true }).waitFor()
